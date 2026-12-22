@@ -1,0 +1,14 @@
+#!/bin/sh
+# Container entrypoint: SERVICE picks what this pod runs.
+set -e
+case "$SERVICE" in
+  sessions-api) exec uvicorn services.sessions_api.main:app --host 0.0.0.0 --port 8000 --no-access-log ;;
+  pricing)      exec uvicorn services.pricing.main:app --host 0.0.0.0 --port 8000 --no-access-log ;;
+  payments)     exec uvicorn services.payments.main:app --host 0.0.0.0 --port 8000 --no-access-log ;;
+  provider-sim) exec uvicorn tools.provider_sim.main:app --host 0.0.0.0 --port 8000 --no-access-log ;;
+  loadgen)      exec uvicorn load.loadgen:app --host 0.0.0.0 --port 8000 --no-access-log ;;
+  settlement)   exec python -m services.settlement.main ;;
+  outbox-relay) exec python -m services.outbox_relay.main ;;
+  migrate)      exec python -m bin.migrate ;;
+  *) echo "unknown SERVICE '$SERVICE'" >&2; exit 2 ;;
+esac

@@ -1,0 +1,43 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: payments
+  annotations: {codity.ai/repo: oxyhydrocar/refuel-platform}
+spec:
+  replicas: 4
+  revisionHistoryLimit: 3
+  selector: {matchLabels: {app: payments}}
+  strategy:
+    canary:
+      steps:
+        - setWeight: 25
+        - analysis:
+            templates: [{templateName: codity, clusterScope: true}]
+            args: [{name: hash, valueFrom: {podTemplateHashValue: Latest}}]
+        - setWeight: 50
+        - pause: {duration: 2m}
+        - setWeight: 100
+  template:
+    metadata:
+      labels: {app: payments, app.kubernetes.io/name: payments, app.kubernetes.io/part-of: refuel-platform}
+    spec:
+      containers:
+        - name: payments
+          image: refuel-platform
+          envFrom: [{configMapRef: {name: refuel-env}}]
+          env:
+            - {name: SERVICE, value: payments}
+            - {name: OTEL_SERVICE_NAME, value: payments}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: OTLP_TOKEN, valueFrom: {secretKeyRef: {name: otlp-sender, key: token}}}
+            - {name: OTEL_EXPORTER_OTLP_HEADERS, value: "Authorization=Bearer%20$(OTLP_TOKEN)"}
+            - {name: DB_POOL_MAX, value: "5"}
+            - {name: PROVIDER_TIMEOUT_S, value: "2.0"}
+          ports: [{containerPort: 8000}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8000}, periodSeconds: 5}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 500m, memory: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: payments}
+spec: {selector: {app: payments}, ports: [{port: 80, targetPort: 8000}]}

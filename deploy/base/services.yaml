@@ -1,0 +1,178 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sessions-api
+  annotations: {codity.ai/repo: oxyhydrocar/refuel-platform}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: sessions-api}}
+  template:
+    metadata:
+      labels: {app: sessions-api, app.kubernetes.io/name: sessions-api, app.kubernetes.io/part-of: refuel-platform}
+    spec:
+      containers:
+        - name: sessions-api
+          image: refuel-platform
+          envFrom: [{configMapRef: {name: refuel-env}}]
+          env:
+            - {name: SERVICE, value: sessions-api}
+            - {name: OTEL_SERVICE_NAME, value: sessions-api}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: OTLP_TOKEN, valueFrom: {secretKeyRef: {name: otlp-sender, key: token}}}
+            - {name: OTEL_EXPORTER_OTLP_HEADERS, value: "Authorization=Bearer%20$(OTLP_TOKEN)"}
+            - {name: DB_POOL_MAX, value: "10"}
+          ports: [{containerPort: 8000}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8000}, periodSeconds: 5}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 500m, memory: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: sessions-api}
+spec: {selector: {app: sessions-api}, ports: [{port: 80, targetPort: 8000}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pricing
+  annotations: {codity.ai/repo: oxyhydrocar/refuel-platform}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: pricing}}
+  template:
+    metadata:
+      labels: {app: pricing, app.kubernetes.io/name: pricing, app.kubernetes.io/part-of: refuel-platform}
+    spec:
+      containers:
+        - name: pricing
+          image: refuel-platform
+          envFrom: [{configMapRef: {name: refuel-env}}]
+          env:
+            - {name: SERVICE, value: pricing}
+            - {name: OTEL_SERVICE_NAME, value: pricing}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: OTLP_TOKEN, valueFrom: {secretKeyRef: {name: otlp-sender, key: token}}}
+            - {name: OTEL_EXPORTER_OTLP_HEADERS, value: "Authorization=Bearer%20$(OTLP_TOKEN)"}
+            - {name: DB_POOL_MAX, value: "5"}
+          ports: [{containerPort: 8000}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8000}, periodSeconds: 5}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 500m, memory: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: pricing}
+spec: {selector: {app: pricing}, ports: [{port: 80, targetPort: 8000}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: settlement
+  annotations: {codity.ai/repo: oxyhydrocar/refuel-platform}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: settlement}}
+  template:
+    metadata:
+      labels: {app: settlement, app.kubernetes.io/name: settlement, app.kubernetes.io/part-of: refuel-platform}
+    spec:
+      containers:
+        - name: settlement
+          image: refuel-platform
+          envFrom: [{configMapRef: {name: refuel-env}}]
+          env:
+            - {name: SERVICE, value: settlement}
+            - {name: OTEL_SERVICE_NAME, value: settlement}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: OTLP_TOKEN, valueFrom: {secretKeyRef: {name: otlp-sender, key: token}}}
+            - {name: OTEL_EXPORTER_OTLP_HEADERS, value: "Authorization=Bearer%20$(OTLP_TOKEN)"}
+            - {name: DB_POOL_MAX, value: "4"}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 500m, memory: 256Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: outbox-relay
+  annotations: {codity.ai/repo: oxyhydrocar/refuel-platform}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: outbox-relay}}
+  template:
+    metadata:
+      labels: {app: outbox-relay, app.kubernetes.io/name: outbox-relay, app.kubernetes.io/part-of: refuel-platform}
+    spec:
+      containers:
+        - name: outbox-relay
+          image: refuel-platform
+          envFrom: [{configMapRef: {name: refuel-env}}]
+          env:
+            - {name: SERVICE, value: outbox-relay}
+            - {name: OTEL_SERVICE_NAME, value: outbox-relay}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: OTLP_TOKEN, valueFrom: {secretKeyRef: {name: otlp-sender, key: token}}}
+            - {name: OTEL_EXPORTER_OTLP_HEADERS, value: "Authorization=Bearer%20$(OTLP_TOKEN)"}
+            - {name: DB_POOL_MAX, value: "3"}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 150m, memory: 256Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: provider-sim
+  annotations: {codity.ai/repo: oxyhydrocar/refuel-platform}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: provider-sim}}
+  template:
+    metadata:
+      labels: {app: provider-sim, app.kubernetes.io/name: provider-sim, app.kubernetes.io/part-of: refuel-platform}
+    spec:
+      containers:
+        - name: provider-sim
+          image: refuel-platform
+          envFrom: [{configMapRef: {name: refuel-env}}]
+          env:
+            - {name: SERVICE, value: provider-sim}
+            - {name: OTEL_SERVICE_NAME, value: provider-sim}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: OTLP_TOKEN, valueFrom: {secretKeyRef: {name: otlp-sender, key: token}}}
+            - {name: OTEL_EXPORTER_OTLP_HEADERS, value: "Authorization=Bearer%20$(OTLP_TOKEN)"}
+          ports: [{containerPort: 8000}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8000}, periodSeconds: 5}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 500m, memory: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: provider-sim}
+spec: {selector: {app: provider-sim}, ports: [{port: 80, targetPort: 8000}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loadgen
+  annotations: {codity.ai/repo: oxyhydrocar/refuel-platform}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: loadgen}}
+  template:
+    metadata:
+      labels: {app: loadgen, app.kubernetes.io/name: loadgen, app.kubernetes.io/part-of: refuel-platform}
+    spec:
+      containers:
+        - name: loadgen
+          image: refuel-platform
+          envFrom: [{configMapRef: {name: refuel-env}}]
+          env:
+            - {name: SERVICE, value: loadgen}
+            - {name: OTEL_SERVICE_NAME, value: loadgen}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: OTLP_TOKEN, valueFrom: {secretKeyRef: {name: otlp-sender, key: token}}}
+            - {name: OTEL_EXPORTER_OTLP_HEADERS, value: "Authorization=Bearer%20$(OTLP_TOKEN)"}
+            - {name: PROFILE, value: "normal"}
+            - {name: NORMAL_RATE, value: "4"}
+            - {name: RUSH_RATE, value: "24"}
+          ports: [{containerPort: 8000}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8000}, periodSeconds: 5}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 1, memory: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: loadgen}
+spec: {selector: {app: loadgen}, ports: [{port: 80, targetPort: 8000}]}

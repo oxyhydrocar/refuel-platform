@@ -1,0 +1,22 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-db
+          image: postgres:16-alpine
+          command: ["sh", "-c", "until pg_isready -h postgres -U refuel; do sleep 2; done"]
+      containers:
+        - name: migrate
+          image: refuel-platform
+          env: [{name: SERVICE, value: migrate}]
+          envFrom: [{configMapRef: {name: refuel-env}}]
