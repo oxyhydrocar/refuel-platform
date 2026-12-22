@@ -2,7 +2,11 @@ apiVersion: argoproj.io/v1alpha1
 kind: Rollout
 metadata:
   name: payments
-  annotations: {codity.ai/repo: oxyhydrocar/refuel-platform}
+  annotations:
+    codity.ai/repo: oxyhydrocar/refuel-platform
+    # Card payments are a few requests per second per pod; a 25% canary needs ~2 min
+    # to reach Codity's default 200 requests, longer at night. 50 is enough to compare.
+    codity.ai/min-requests: "50"
 spec:
   replicas: 4
   revisionHistoryLimit: 3
