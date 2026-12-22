@@ -3,8 +3,8 @@ kind: ConfigMap
 metadata:
   name: refuel-env
 data:
-  DATABASE_URL: postgresql://refuel:refuel@postgres:5432/refuel
-  REDIS_URL: redis://redis:6379/0
+  DATABASE_URL: postgresql://refuel:refuel@postgres.data.svc:5432/refuel
+  REDIS_URL: redis://redis.data.svc:6379/0
   PRICING_URL: http://pricing
   PAYMENTS_URL: http://payments
   PROVIDER_URL: http://provider-sim

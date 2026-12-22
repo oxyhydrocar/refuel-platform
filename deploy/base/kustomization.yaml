@@ -4,7 +4,6 @@ namespace: refuel
 resources:
   - namespace.yaml
   - config.yaml
-  - data.yaml
   - migrate.yaml
   - services.yaml
   - payments.yaml

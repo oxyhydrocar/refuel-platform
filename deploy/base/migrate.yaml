@@ -14,7 +14,7 @@ spec:
       initContainers:
         - name: wait-db
           image: postgres:16-alpine
-          command: ["sh", "-c", "until pg_isready -h postgres -U refuel; do sleep 2; done"]
+          command: ["sh", "-c", "until pg_isready -h postgres.data.svc -U refuel; do sleep 2; done"]
       containers:
         - name: migrate
           image: refuel-platform
