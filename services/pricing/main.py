@@ -6,9 +6,13 @@ rate with no surcharge and are invoiced monthly.
 """
 from __future__ import annotations
 
+import logging
+import os
 from datetime import datetime, time, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
+
+import yaml
 
 from fastapi import FastAPI, HTTPException, Query
 
@@ -16,10 +20,73 @@ from libs.refuel import db, telemetry
 from libs.refuel.money import Money, per_kg, percent
 
 telemetry.setup("pricing")
+logger = logging.getLogger("pricing")
 app = FastAPI(title="pricing")
 telemetry.instrument_app(app)
 
 PEAK_WINDOWS = ((time(7), time(9)), (time(17), time(19)))
+TARIFFS_FILE = os.getenv("TARIFFS_FILE", "config/tariffs.yaml")
+
+
+ALLOWED_OVERRIDE_KEYS = ("tariff_minor_per_kg", "peak_surcharge_pct")
+MAX_TARIFF_MINOR_PER_KG = 100_000
+MAX_PEAK_SURCHARGE_PCT = Decimal(100)
+
+
+def _validate_override(station_id: str, entry: dict) -> dict:
+    unknown = sorted(str(k) for k in entry if k not in ALLOWED_OVERRIDE_KEYS)
+    if unknown:
+        raise ValueError(f"{TARIFFS_FILE}: station {station_id}: unsupported override keys {unknown}")
+    clean: dict = {}
+    if "tariff_minor_per_kg" in entry:
+        rate = entry["tariff_minor_per_kg"]
+        if isinstance(rate, bool) or not isinstance(rate, int) or not 0 < rate <= MAX_TARIFF_MINOR_PER_KG:
+            raise ValueError(
+                f"{TARIFFS_FILE}: station {station_id}: tariff_minor_per_kg must be an integer "
+                f"between 1 and {MAX_TARIFF_MINOR_PER_KG}, got {rate!r}")
+        clean["tariff_minor_per_kg"] = rate
+    if "peak_surcharge_pct" in entry:
+        raw = entry["peak_surcharge_pct"]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(f"{TARIFFS_FILE}: station {station_id}: peak_surcharge_pct must be a number, got {raw!r}")
+        pct = Decimal(str(raw))
+        if not pct.is_finite() or not 0 <= pct <= MAX_PEAK_SURCHARGE_PCT:
+            raise ValueError(
+                f"{TARIFFS_FILE}: station {station_id}: peak_surcharge_pct must be between 0 and "
+                f"{MAX_PEAK_SURCHARGE_PCT}, got {raw!r}")
+        clean["peak_surcharge_pct"] = pct
+    return clean
+
+
+def load_overrides(path: str | None = None) -> dict:
+    """Per-station tariff overrides from the operators' contract file.
+
+    Read once at import: a changed file needs a restart of every pricing replica.
+    """
+    explicit = os.getenv("TARIFFS_FILE")
+    path = path or TARIFFS_FILE
+    if not os.path.exists(path):
+        if explicit:
+            raise RuntimeError(f"TARIFFS_FILE is set to {explicit} but the file does not exist")
+        logger.warning("tariff overrides file %s not found; quoting stations table prices only", path)
+        return {}
+    with open(path) as f:
+        data = yaml.safe_load(f)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: top level must be a mapping of station id to overrides")
+    overrides: dict = {}
+    for station_id, entry in data.items():
+        if not isinstance(station_id, str):
+            raise ValueError(f"{path}: station id {station_id!r} must be a string")
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path}: station {station_id}: overrides must be a mapping")
+        overrides[station_id] = _validate_override(station_id, entry)
+    return overrides
+
+
+OVERRIDES = load_overrides()
 
 
 def is_peak(at: datetime, tz: str) -> bool:
@@ -67,6 +134,7 @@ async def quote(station_id: str, kg: Decimal = Query(gt=0, le=200), account_id: 
         station = await cur.fetchone()
         if station is None:
             raise HTTPException(404, f"unknown station {station_id}")
+        station = {**station, **OVERRIDES.get(station_id, {})}
         if account_id:
             cur = await conn.execute("SELECT * FROM fleet_contracts WHERE account_id = %s", (account_id,))
             contract = await cur.fetchone()
