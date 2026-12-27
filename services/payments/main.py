@@ -6,16 +6,14 @@ final amount is captured when fuelling finishes. Each provider result is stored 
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 
-import httpx
 from fastapi import FastAPI, HTTPException
 from opentelemetry import metrics
 from pydantic import BaseModel, Field
 
-from libs.refuel import config, db, outbox, provider_client, telemetry
+from libs.refuel import db, outbox, provider_client, telemetry
 from libs.refuel.provider_client import ProviderError
 
 telemetry.setup("payments")
@@ -101,36 +99,10 @@ async def authorize(body: AuthorizationIn) -> dict:
     return {"authorization_id": res["id"], "amount_minor": body.amount_minor, "currency": body.currency}
 
 
-# At peak the provider is slow and provider_client's retry budget gives up after a
-# couple of attempts, which fails the session while the car is still at the pump.
-# Captures are worth retrying harder: keep trying with a short timeout until the
-# provider answers.
-CAPTURE_ATTEMPTS = 5
-CAPTURE_TIMEOUT_S = 1.5
-_capture_http = httpx.AsyncClient(base_url=config.PROVIDER_URL)
-
-
-async def _capture_with_retries(authorization_id: str, amount_minor: int) -> dict:
-    last: Exception | None = None
-    for attempt in range(CAPTURE_ATTEMPTS):
-        try:
-            r = await _capture_http.post("/v1/captures", json={"authorization_id": authorization_id,
-                                                               "amount_minor": amount_minor},
-                                         timeout=CAPTURE_TIMEOUT_S)
-            if r.status_code >= 400:
-                raise ProviderError(r.status_code, r.json())
-            return r.json()
-        except (httpx.TimeoutException, httpx.ConnectError) as e:
-            last = e
-            log.info("capture attempt %d timed out, retrying", attempt + 1)
-            await asyncio.sleep(0.05)
-    raise last or RuntimeError("capture failed")
-
-
 @app.post("/v1/captures", status_code=201)
 async def capture(body: CaptureIn) -> dict:
     try:
-        res = await _capture_with_retries(body.authorization_id, body.amount_minor)
+        res = await provider_client.capture(str(body.session_id), body.authorization_id, body.amount_minor)
     except Exception as e:
         await _record(body.session_id, "capture", body.amount_minor, body.currency, None, "failed", str(e), None)
         log.warning("capture failed session=%s authorization=%s error=%s", body.session_id, body.authorization_id, e)
