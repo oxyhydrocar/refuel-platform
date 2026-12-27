@@ -1,0 +1,7 @@
+# Per-station tariff overrides, applied on top of the stations table.
+# Operators send these with each contract change; ops commits them here.
+st-hamburg-hafen:
+  tariff_minor_per_kg: 1370
+  peak_surcharge_pct: 7.5
+st-muenchen-nord:
+  peak_surcharge_pct: 11.0
