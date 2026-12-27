@@ -6,9 +6,12 @@ rate with no surcharge and are invoiced monthly.
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime, time, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
+
+import yaml
 
 from fastapi import FastAPI, HTTPException, Query
 
@@ -20,6 +23,18 @@ app = FastAPI(title="pricing")
 telemetry.instrument_app(app)
 
 PEAK_WINDOWS = ((time(7), time(9)), (time(17), time(19)))
+TARIFFS_FILE = os.getenv("TARIFFS_FILE", "config/tariffs.yaml")
+
+
+def load_overrides(path: str = TARIFFS_FILE) -> dict:
+    """Per-station tariff overrides from the operators' contract file."""
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return yaml.load(f, Loader=yaml.FullLoader) or {}
+
+
+OVERRIDES = load_overrides()
 
 
 def is_peak(at: datetime, tz: str) -> bool:
@@ -67,6 +82,7 @@ async def quote(station_id: str, kg: Decimal = Query(gt=0, le=200), account_id: 
         station = await cur.fetchone()
         if station is None:
             raise HTTPException(404, f"unknown station {station_id}")
+        station = {**station, **OVERRIDES.get(station_id, {})}
         if account_id:
             cur = await conn.execute("SELECT * FROM fleet_contracts WHERE account_id = %s", (account_id,))
             contract = await cur.fetchone()

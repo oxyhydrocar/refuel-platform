@@ -8,6 +8,7 @@ COPY services services
 COPY tools tools
 COPY load load
 COPY db db
+COPY config config
 COPY bin bin
 USER 10001
 ENTRYPOINT ["/app/bin/run"]
