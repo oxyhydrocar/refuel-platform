@@ -20,6 +20,7 @@ telemetry.setup("outbox-relay")
 log = logging.getLogger("outbox_relay")
 
 IDLE_SLEEP_S = config.env_float("RELAY_IDLE_SLEEP_S", 0.2)
+BATCH_SIZE = config.env_int("RELAY_BATCH_SIZE", 50)
 STATS_EVERY_S = 10.0
 
 meter = metrics.get_meter("refuel.outbox_relay")
@@ -37,22 +38,41 @@ _stop = asyncio.Event()
 
 
 async def publish_next(r: redis.Redis) -> bool:
-    """Publish the oldest unpublished event. False when there is nothing to publish."""
+    """Publish one ordered batch of committed events.
+
+    Only the first unpublished event for each aggregate is eligible. This lets
+    relays work on different aggregates concurrently without allowing a later
+    event to pass an earlier one. Keeping the publish and state transition in
+    one transaction means a failed publish is replayed rather than lost.
+    """
     async with db.pool().connection() as conn, conn.transaction():
         cur = await conn.execute(
-            "SELECT id, event_id, aggregate_id, event_type, payload, created_at FROM outbox "
-            "WHERE published_at IS NULL ORDER BY id LIMIT 1 FOR UPDATE"
+            "SELECT o.id, o.event_id, o.aggregate_id, o.event_type, o.payload, o.created_at "
+            "FROM outbox o "
+            "WHERE o.published_at IS NULL "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM outbox prior "
+            "  WHERE prior.aggregate_id = o.aggregate_id "
+            "  AND prior.id < o.id AND prior.published_at IS NULL"
+            ") "
+            "ORDER BY o.id LIMIT %s FOR UPDATE SKIP LOCKED",
+            (BATCH_SIZE,),
         )
-        row = await cur.fetchone()
-        if row is None:
+        rows = await cur.fetchall()
+        if not rows:
             return False
-        await r.xadd(config.EVENTS_STREAM, {
-            "event_id": str(row["event_id"]), "aggregate_id": row["aggregate_id"], "type": row["event_type"],
-            "payload": json.dumps(row["payload"]), "created_at": row["created_at"].isoformat(),
-        }, maxlen=500_000, approximate=True)
-        await conn.execute("UPDATE outbox SET published_at = now() WHERE id = %s", (row["id"],))
-    published.add(1, {"type": row["event_type"]})
-    publish_latency.record(max(0.0, time.time() - row["created_at"].timestamp()), {"type": row["event_type"]})
+        for row in rows:
+            await r.xadd(config.EVENTS_STREAM, {
+                "event_id": str(row["event_id"]), "aggregate_id": row["aggregate_id"], "type": row["event_type"],
+                "payload": json.dumps(row["payload"]), "created_at": row["created_at"].isoformat(),
+            }, maxlen=500_000, approximate=True)
+        await conn.execute(
+            "UPDATE outbox SET published_at = now() WHERE id = ANY(%s)",
+            ([row["id"] for row in rows],),
+        )
+    for row in rows:
+        published.add(1, {"type": row["event_type"]})
+        publish_latency.record(max(0.0, time.time() - row["created_at"].timestamp()), {"type": row["event_type"]})
     return True
 
 
