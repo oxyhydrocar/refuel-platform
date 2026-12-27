@@ -30,6 +30,15 @@ Shared code is in `libs/refuel`: money (integer minor units, never floats), the
 transactional outbox, the card provider client (idempotency keys, retry budget) and
 telemetry (OTLP traces, metrics and logs).
 
+## Tariff overrides
+
+`config/tariffs.yaml` holds per-station overrides (`tariff_minor_per_kg`, `peak_surcharge_pct`)
+applied on top of the `stations` table by pricing's `/v1/quote`. sessions-api prices both the
+dock hold and the finish through that endpoint, so settlement uses the overrides too. The file
+is validated and read once when pricing starts: a bad file stops start-up, and a changed file
+takes effect only after every pricing replica is restarted on an image that ships it. Set
+`TARIFFS_FILE` to use another path; if it is set and the file is missing, pricing refuses to start.
+
 ## Running
 
 Everything runs in Kubernetes from `deploy/base` (kustomize). `payments` ships as an
