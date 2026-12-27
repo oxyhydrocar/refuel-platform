@@ -6,6 +6,7 @@ rate with no surcharge and are invoiced monthly.
 """
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime, time, timezone
 from decimal import Decimal
@@ -22,8 +23,36 @@ telemetry.setup("pricing")
 app = FastAPI(title="pricing")
 telemetry.instrument_app(app)
 
+log = logging.getLogger("pricing")
+
 PEAK_WINDOWS = ((time(7), time(9)), (time(17), time(19)))
-TARIFFS_FILE = os.getenv("TARIFFS_FILE", "config/tariffs.yaml")
+TARIFFS_FILE = "config/tariffs.yaml"
+OVERRIDE_KEYS = ("tariff_minor_per_kg", "peak_surcharge_pct")
+
+
+def _validate_override(station_id: object, entry: object) -> dict:
+    if not isinstance(station_id, str):
+        raise ValueError(f"tariff overrides: station id {station_id!r} must be a string")
+    if not isinstance(entry, dict) or not entry:
+        raise ValueError(f"tariff overrides: {station_id} must map at least one of {', '.join(OVERRIDE_KEYS)}")
+    unknown = set(entry) - set(OVERRIDE_KEYS)
+    if unknown:
+        raise ValueError(f"tariff overrides: {station_id} has unknown keys {sorted(map(str, unknown))}")
+    clean: dict = {}
+    if "tariff_minor_per_kg" in entry:
+        tariff = entry["tariff_minor_per_kg"]
+        if isinstance(tariff, bool) or not isinstance(tariff, int) or tariff < 0:
+            raise ValueError(f"tariff overrides: {station_id} tariff_minor_per_kg must be a non-negative integer")
+        clean["tariff_minor_per_kg"] = tariff
+    if "peak_surcharge_pct" in entry:
+        pct = entry["peak_surcharge_pct"]
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+            raise ValueError(f"tariff overrides: {station_id} peak_surcharge_pct must be a number")
+        value = Decimal(str(pct))
+        if not value.is_finite() or not Decimal(0) <= value <= Decimal(100):
+            raise ValueError(f"tariff overrides: {station_id} peak_surcharge_pct must be between 0 and 100")
+        clean["peak_surcharge_pct"] = value
+    return clean
 
 
 def load_overrides(path: str = TARIFFS_FILE) -> dict:
@@ -31,7 +60,18 @@ def load_overrides(path: str = TARIFFS_FILE) -> dict:
     if not os.path.exists(path):
         return {}
     with open(path) as f:
-        return yaml.load(f, Loader=yaml.FullLoader) or {}
+        try:
+            raw = yaml.safe_load(f)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"tariff overrides: {path} is not valid YAML: {exc}") from exc
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"tariff overrides: {path} must be a mapping of station id to overrides")
+    overrides = {station_id: _validate_override(station_id, entry) for station_id, entry in raw.items()}
+    for station_id, entry in overrides.items():
+        log.info("tariff override loaded station=%s keys=%s", station_id, sorted(entry))
+    return overrides
 
 
 OVERRIDES = load_overrides()

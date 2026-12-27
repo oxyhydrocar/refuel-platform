@@ -41,5 +41,9 @@ make image                     # one image for every service; SERVICE picks the 
 make deploy                    # kubectl apply -k deploy/base
 ```
 
+Pricing reads per-station tariff overrides from `config/tariffs.yaml` once at startup. The file is
+baked into the image, so a contract change takes effect only after a new image is built and
+deployed. An invalid file stops pricing from starting.
+
 Non-production clusters use `tools/provider_sim` in place of the card provider and
 `load/loadgen.py` for station traffic (`POST /profile {"name": "normal"|"rush"}` on the loadgen service).
