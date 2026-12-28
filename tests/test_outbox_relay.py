@@ -115,4 +115,5 @@ def test_query_selects_only_ordered_aggregate_heads():
 
     assert any("prior.aggregate_id = o.aggregate_id" in value for value in query if isinstance(value, str))
     assert any("published_at IS NULL" in value for value in query if isinstance(value, str))
+    assert any("FROM outbox o" in value for value in query if isinstance(value, str))
     assert any("SKIP LOCKED" in value for value in query if isinstance(value, str))
