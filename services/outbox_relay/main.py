@@ -21,6 +21,7 @@ log = logging.getLogger("outbox_relay")
 
 IDLE_SLEEP_S = config.env_float("RELAY_IDLE_SLEEP_S", 0.2)
 BATCH_SIZE = config.env_int("RELAY_BATCH_SIZE", 50)
+RELAY_CONCURRENCY = max(1, config.env_int("RELAY_CONCURRENCY", 2))
 STATS_EVERY_S = 10.0
 
 meter = metrics.get_meter("refuel.outbox_relay")
@@ -76,6 +77,16 @@ async def publish_next(r: redis.Redis) -> bool:
     return True
 
 
+async def relay_worker(r: redis.Redis) -> None:
+    while not _stop.is_set():
+        try:
+            if not await publish_next(r):
+                await asyncio.sleep(IDLE_SLEEP_S)
+        except Exception:
+            log.exception("publish failed")
+            await asyncio.sleep(1.0)
+
+
 async def stats_loop() -> None:
     while not _stop.is_set():
         try:
@@ -103,14 +114,9 @@ async def main() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, _stop.set)
     stats = asyncio.create_task(stats_loop())
+    workers = [asyncio.create_task(relay_worker(r)) for _ in range(RELAY_CONCURRENCY)]
     log.info("outbox relay started")
-    while not _stop.is_set():
-        try:
-            if not await publish_next(r):
-                await asyncio.sleep(IDLE_SLEEP_S)
-        except Exception:
-            log.exception("publish failed")
-            await asyncio.sleep(1.0)
+    await asyncio.gather(*workers)
     await stats
     await r.aclose()
     await db.close_pool()
