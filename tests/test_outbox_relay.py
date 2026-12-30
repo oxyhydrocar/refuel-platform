@@ -45,7 +45,8 @@ class FakeConnection:
         return FakeTransaction()
 
     async def execute(self, query, _args=None):
-        if query.startswith("SELECT"):
+        if query.startswith("WITH"):
+            self.timeline.append(("claim",))
             return FakeCursor(self.rows, self.timeline)
         self.updated = True
         self.timeline.append(("mark_published",))
@@ -90,7 +91,7 @@ async def test_batch_marks_rows_only_after_all_publishes(monkeypatch):
 
     await relay.publish_next(FakeRedis(timeline))
 
-    assert timeline == [("publish", "1"), ("publish", "2"), ("mark_published",)]
+    assert timeline == [("claim",), ("publish", "1"), ("publish", "2"), ("mark_published",)]
 
 
 @pytest.mark.asyncio
@@ -103,7 +104,7 @@ async def test_failed_publish_leaves_rows_unpublished_for_replay(monkeypatch):
         await relay.publish_next(FakeRedis(timeline, fail_on="2"))
 
     assert not connection.updated
-    assert timeline == [("publish", "1")]
+    assert timeline == [("claim",), ("publish", "1")]
 
     retry = FakeRedis(timeline)
     await relay.publish_next(retry)
