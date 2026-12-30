@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
@@ -110,9 +111,50 @@ async def test_failed_publish_leaves_rows_unpublished_for_replay(monkeypatch):
     assert [message["event_id"] for message in retry.messages] == ["1", "2"]
 
 
+@pytest.mark.asyncio
+async def test_workers_run_independent_claiming_lanes(monkeypatch):
+    active = 0
+    peak = 0
+    both_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def publish(_redis):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        if active == 2:
+            both_started.set()
+        await release.wait()
+        active -= 1
+        return True
+
+    monkeypatch.setattr(relay, "publish_next", publish)
+    relay._stop.clear()
+    workers = [asyncio.create_task(relay.relay_worker(object())) for _ in range(2)]
+    await asyncio.wait_for(both_started.wait(), 1)
+    assert peak == 2
+
+    relay._stop.set()
+    release.set()
+    await asyncio.gather(*workers)
+    relay._stop.clear()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_stuck_worker(monkeypatch):
+    monkeypatch.setattr(relay, "SHUTDOWN_TIMEOUT_S", 0.01)
+    worker = asyncio.create_task(asyncio.sleep(10))
+    stats = asyncio.create_task(asyncio.sleep(0))
+
+    await relay.stop_workers([worker], stats)
+
+    assert worker.cancelled()
+
+
 def test_query_selects_only_ordered_aggregate_heads():
     query = relay.publish_next.__code__.co_consts
 
     assert any("prior.aggregate_id = o.aggregate_id" in value for value in query if isinstance(value, str))
     assert any("published_at IS NULL" in value for value in query if isinstance(value, str))
     assert any("SKIP LOCKED" in value for value in query if isinstance(value, str))
+    assert any("ORDER BY o.id" in value for value in query if isinstance(value, str))

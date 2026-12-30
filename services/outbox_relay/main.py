@@ -21,6 +21,8 @@ log = logging.getLogger("outbox_relay")
 
 IDLE_SLEEP_S = config.env_float("RELAY_IDLE_SLEEP_S", 0.2)
 BATCH_SIZE = config.env_int("RELAY_BATCH_SIZE", 50)
+CONCURRENCY = config.env_int("RELAY_CONCURRENCY", 3)
+SHUTDOWN_TIMEOUT_S = config.env_float("RELAY_SHUTDOWN_TIMEOUT_S", 10.0)
 STATS_EVERY_S = 10.0
 
 meter = metrics.get_meter("refuel.outbox_relay")
@@ -40,10 +42,12 @@ _stop = asyncio.Event()
 async def publish_next(r: redis.Redis) -> bool:
     """Publish one ordered batch of committed events.
 
-    Only the first unpublished event for each aggregate is eligible. This lets
-    relays work on different aggregates concurrently without allowing a later
-    event to pass an earlier one. Keeping the publish and state transition in
-    one transaction means a failed publish is replayed rather than lost.
+    Only the first unpublished event for each aggregate is eligible. Row locks
+    let relay workers claim different aggregates without allowing a later event
+    to pass an earlier one. Keeping the claim, publish, and state transition in
+    one transaction means a failed publish is replayed rather than lost, while
+    PostgreSQL's visibility rules ensure an uncommitted outbox insert is never
+    selected.
     """
     async with db.pool().connection() as conn, conn.transaction():
         cur = await conn.execute(
@@ -76,6 +80,36 @@ async def publish_next(r: redis.Redis) -> bool:
     return True
 
 
+async def relay_worker(r: redis.Redis) -> None:
+    """Continuously drain the outbox in one bounded claiming lane."""
+    while not _stop.is_set():
+        try:
+            if not await publish_next(r):
+                try:
+                    await asyncio.wait_for(_stop.wait(), IDLE_SLEEP_S)
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("publish failed")
+            try:
+                await asyncio.wait_for(_stop.wait(), 1.0)
+            except asyncio.TimeoutError:
+                pass
+
+
+async def stop_workers(workers: list[asyncio.Task[None]], stats: asyncio.Task[None]) -> None:
+    """Stop workers promptly even if a Redis call is slow or stuck."""
+    try:
+        await asyncio.wait_for(asyncio.gather(*workers), SHUTDOWN_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+    await asyncio.wait_for(stats, SHUTDOWN_TIMEOUT_S)
+
+
 async def stats_loop() -> None:
     while not _stop.is_set():
         try:
@@ -103,17 +137,14 @@ async def main() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, _stop.set)
     stats = asyncio.create_task(stats_loop())
+    workers = [asyncio.create_task(relay_worker(r)) for _ in range(CONCURRENCY)]
     log.info("outbox relay started")
-    while not _stop.is_set():
-        try:
-            if not await publish_next(r):
-                await asyncio.sleep(IDLE_SLEEP_S)
-        except Exception:
-            log.exception("publish failed")
-            await asyncio.sleep(1.0)
-    await stats
-    await r.aclose()
-    await db.close_pool()
+    try:
+        await _stop.wait()
+    finally:
+        await stop_workers(workers, stats)
+        await r.aclose()
+        await db.close_pool()
 
 
 if __name__ == "__main__":
