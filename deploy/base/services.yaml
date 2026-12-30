@@ -110,6 +110,7 @@ spec:
             - {name: OTLP_TOKEN, valueFrom: {secretKeyRef: {name: otlp-sender, key: token}}}
             - {name: OTEL_EXPORTER_OTLP_HEADERS, value: "Authorization=Bearer%20$(OTLP_TOKEN)"}
             - {name: DB_POOL_MAX, value: "3"}
+            - {name: RELAY_CONCURRENCY, value: "2"}
           resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 150m, memory: 256Mi}}
 ---
 apiVersion: apps/v1

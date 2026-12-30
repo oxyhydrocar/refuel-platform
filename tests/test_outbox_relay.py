@@ -116,3 +116,22 @@ def test_query_selects_only_ordered_aggregate_heads():
     assert any("prior.aggregate_id = o.aggregate_id" in value for value in query if isinstance(value, str))
     assert any("published_at IS NULL" in value for value in query if isinstance(value, str))
     assert any("SKIP LOCKED" in value for value in query if isinstance(value, str))
+
+
+@pytest.mark.asyncio
+async def test_relay_worker_repeats_until_stop(monkeypatch):
+    stop = relay.asyncio.Event()
+    calls = 0
+
+    async def publish_once(_redis):
+        nonlocal calls
+        calls += 1
+        stop.set()
+        return True
+
+    monkeypatch.setattr(relay, "_stop", stop)
+    monkeypatch.setattr(relay, "publish_next", publish_once)
+
+    await relay.relay_worker(FakeRedis([]))
+
+    assert calls == 1
