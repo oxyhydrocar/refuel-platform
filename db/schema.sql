@@ -62,9 +62,14 @@ CREATE TABLE IF NOT EXISTS outbox (
     event_type    text NOT NULL,
     payload       jsonb NOT NULL,
     created_at    timestamptz NOT NULL DEFAULT now(),
-    published_at  timestamptz
+    published_at  timestamptz,
+    claimed_by    text,
+    claimed_until timestamptz
 );
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS claimed_by text;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS claimed_until timestamptz;
 CREATE INDEX IF NOT EXISTS outbox_unpublished ON outbox (id) WHERE published_at IS NULL;
+CREATE INDEX IF NOT EXISTS outbox_claimable ON outbox (claimed_until) WHERE published_at IS NULL;
 
 -- Double-entry ledger: every txn_id has debits equal to credits.
 CREATE TABLE IF NOT EXISTS ledger_entries (
