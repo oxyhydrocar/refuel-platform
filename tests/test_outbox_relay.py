@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
@@ -16,6 +17,22 @@ class FakeRedis:
             raise RuntimeError("redis unavailable")
         self.timeline.append(("publish", fields["event_id"]))
         self.messages.append(fields)
+
+
+class ConcurrentFakeRedis(FakeRedis):
+    def __init__(self, timeline):
+        super().__init__(timeline)
+        self.active = 0
+        self.max_active = 0
+
+    async def xadd(self, stream, fields, **kwargs):
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        await asyncio.sleep(0)
+        try:
+            await super().xadd(stream, fields, **kwargs)
+        finally:
+            self.active -= 1
 
 
 class FakeCursor:
@@ -108,6 +125,22 @@ async def test_failed_publish_leaves_rows_unpublished_for_replay(monkeypatch):
     retry = FakeRedis(timeline)
     await relay.publish_next(retry)
     assert [message["event_id"] for message in retry.messages] == ["1", "2"]
+
+
+@pytest.mark.asyncio
+async def test_independent_aggregate_heads_publish_concurrently(monkeypatch):
+    timeline = []
+    connection = FakeConnection(
+        [outbox_row(str(index), str(index)) for index in range(3)], timeline
+    )
+    monkeypatch.setattr(relay.db, "pool", lambda: FakePool(connection))
+    monkeypatch.setattr(relay, "PUBLISH_CONCURRENCY", 2)
+    redis = ConcurrentFakeRedis(timeline)
+
+    await relay.publish_next(redis)
+
+    assert redis.max_active == 2
+    assert connection.updated
 
 
 def test_query_selects_only_ordered_aggregate_heads():

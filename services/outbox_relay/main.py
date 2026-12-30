@@ -21,6 +21,7 @@ log = logging.getLogger("outbox_relay")
 
 IDLE_SLEEP_S = config.env_float("RELAY_IDLE_SLEEP_S", 0.2)
 BATCH_SIZE = config.env_int("RELAY_BATCH_SIZE", 50)
+PUBLISH_CONCURRENCY = max(1, config.env_int("RELAY_PUBLISH_CONCURRENCY", 16))
 STATS_EVERY_S = 10.0
 
 meter = metrics.get_meter("refuel.outbox_relay")
@@ -35,6 +36,14 @@ meter.create_observable_gauge("outbox.oldest_unpublished_age", unit="s",
                               description="Age of the oldest unpublished outbox row")
 
 _stop = asyncio.Event()
+
+
+async def _publish_row(r: redis.Redis, row: dict, semaphore: asyncio.Semaphore) -> None:
+    async with semaphore:
+        await r.xadd(config.EVENTS_STREAM, {
+            "event_id": str(row["event_id"]), "aggregate_id": row["aggregate_id"], "type": row["event_type"],
+            "payload": json.dumps(row["payload"]), "created_at": row["created_at"].isoformat(),
+        }, maxlen=500_000, approximate=True)
 
 
 async def publish_next(r: redis.Redis) -> bool:
@@ -61,11 +70,16 @@ async def publish_next(r: redis.Redis) -> bool:
         rows = await cur.fetchall()
         if not rows:
             return False
-        for row in rows:
-            await r.xadd(config.EVENTS_STREAM, {
-                "event_id": str(row["event_id"]), "aggregate_id": row["aggregate_id"], "type": row["event_type"],
-                "payload": json.dumps(row["payload"]), "created_at": row["created_at"].isoformat(),
-            }, maxlen=500_000, approximate=True)
+        # The query returns at most one unpublished head per aggregate, so these
+        # publishes can run concurrently without allowing an aggregate to pass itself.
+        semaphore = asyncio.Semaphore(PUBLISH_CONCURRENCY)
+        results = await asyncio.gather(
+            *(_publish_row(r, row, semaphore) for row in rows),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                raise result
         await conn.execute(
             "UPDATE outbox SET published_at = now() WHERE id = ANY(%s)",
             ([row["id"] for row in rows],),
