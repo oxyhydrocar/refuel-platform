@@ -6,14 +6,17 @@ final amount is captured when fuelling finishes. Each provider result is stored 
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
+
+import httpx
 
 from fastapi import FastAPI, HTTPException
 from opentelemetry import metrics
 from pydantic import BaseModel, Field
 
-from libs.refuel import db, outbox, provider_client, telemetry
+from libs.refuel import config, db, outbox, provider_client, telemetry
 from libs.refuel.provider_client import ProviderError
 
 telemetry.setup("payments")
@@ -102,7 +105,7 @@ async def authorize(body: AuthorizationIn) -> dict:
 @app.post("/v1/captures", status_code=201)
 async def capture(body: CaptureIn) -> dict:
     try:
-        res = await provider_client.capture(str(body.session_id), body.authorization_id, body.amount_minor)
+        res = await _capture_with_retries(body)
     except Exception as e:
         await _record(body.session_id, "capture", body.amount_minor, body.currency, None, "failed", str(e), None)
         log.warning("capture failed session=%s authorization=%s error=%s", body.session_id, body.authorization_id, e)
@@ -110,6 +113,23 @@ async def capture(body: CaptureIn) -> dict:
     await _record(body.session_id, "capture", body.amount_minor, body.currency, res["id"], "succeeded", None,
                   "payment.captured")
     return {"capture_id": res["id"], "amount_minor": body.amount_minor, "currency": body.currency}
+
+
+async def _capture_with_retries(body: CaptureIn) -> dict:
+    """Captures time out at peak; retry harder so fewer sessions end in a failed capture."""
+    last: Exception | None = None
+    async with httpx.AsyncClient(base_url=config.PROVIDER_URL, timeout=2.0) as client:
+        for attempt in range(5):
+            try:
+                r = await client.post("/v1/captures", json={"authorization_id": body.authorization_id,
+                                                           "amount_minor": body.amount_minor})
+                if r.status_code < 500:
+                    r.raise_for_status()
+                    return r.json()
+            except (httpx.TimeoutException, httpx.TransportError) as e:
+                last = e
+            await asyncio.sleep(0.2 * (attempt + 1))
+    raise last or RuntimeError("capture failed after retries")
 
 
 @app.post("/v1/refunds", status_code=201)
